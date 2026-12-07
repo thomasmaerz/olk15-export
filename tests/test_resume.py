@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from extract_outlook import load_processed_uuids
+from extract_outlook import load_processed_uuids, run
 from tests.test_dedup import make_mime
 from writer import CSV_FIELDS, EmlWriter
 
@@ -209,3 +209,62 @@ def test_checkpoint_reader_restores_csv_field_limit(tmp_path):
     writer.flush()
     assert load_processed_uuids(tmp_path / "summary.csv") == {"uuid1"}
     assert csv.field_size_limit() == original_limit
+
+
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r", b"\r\n"])
+@pytest.mark.parametrize("existing_row", [False, True])
+def test_append_preserves_record_boundaries(tmp_path, ending, existing_row):
+    writer = EmlWriter(tmp_path)
+    if existing_row:
+        writer.write_eml("uuid1", make_mime("<one@example.com>"), "sources")
+    writer.flush()
+    checkpoint = tmp_path / "summary.csv"
+    before = checkpoint.read_bytes().rstrip(b"\r\n") + ending
+    checkpoint.write_bytes(before)
+    writer = EmlWriter(tmp_path)
+    writer.write_eml("uuid2", make_mime("<two@example.com>"), "sources")
+    writer.flush()
+    expected = ["uuid1", "uuid2"] if existing_row else ["uuid2"]
+    assert [row["uuid"] for row in read_summary(tmp_path)] == expected
+    assert load_processed_uuids(checkpoint) == set(expected)
+    # No extra separator is inserted when the existing record already has one.
+    separator = b"" if ending else b"\r\n"
+    assert checkpoint.read_bytes().startswith(before + separator + b"uuid2,")
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_failed_mail_write_can_retry_in_same_writer(tmp_path, monkeypatch, fallback):
+    if fallback:
+        def fail_parse(*args, **kwargs):
+            raise ValueError("Simulated MIME parser failure")
+        monkeypatch.setattr("writer.BytesParser.parsebytes", fail_parse)
+    writer = EmlWriter(tmp_path)
+    writer.maildir_path.mkdir()
+    blocker = writer.maildir_path / "cur"
+    blocker.write_bytes(b"Not a directory")
+    mime = make_mime("<retry@example.com>")
+    with pytest.raises(OSError):
+        writer.write_eml("uuid1", mime, "sources")
+    blocker.unlink()
+    assert writer.write_eml("uuid1", mime, "sources") is True
+    writer.flush()
+    assert [row["uuid"] for row in read_summary(tmp_path)] == ["uuid1"]
+    assert list(mail_files(tmp_path).values()) == [mime]
+
+
+def test_failed_mail_write_is_not_checkpointed_on_resume(profile, tmp_path):
+    original = make_mime("<retry@example.com>")
+    add_source(profile, "source-uuid", original)
+    output = tmp_path / "output"
+    directory = output / "Maildir"
+    directory.mkdir(parents=True)
+    blocker = directory / "cur"
+    blocker.write_bytes(b"Not a directory")
+    run(output, False, profile)
+    assert read_summary(output) == []
+    assert load_processed_uuids(output / "summary.csv") == set()
+    assert "ERROR\tsources\t" in (output / "extract.log").read_text()
+    blocker.unlink()
+    run(output, False, profile)
+    assert [row["uuid"] for row in read_summary(output)] == ["source-uuid"]
+    assert list(mail_files(output).values()) == [original.replace(b"\r\n", b"\n")]

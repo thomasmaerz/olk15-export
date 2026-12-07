@@ -78,11 +78,17 @@ class EmlWriter:
         self._csv_path = self.out / "summary.csv"
         append = resume and self._csv_path.exists() and self._csv_path.stat().st_size > 0
         self.processed_uuids: set[str] = set()
+        needs_separator = False
         if append:
             self.processed_uuids, self._seen_ids = load_checkpoint(self._csv_path)
+            with self._csv_path.open("rb") as handle:
+                handle.seek(-1, os.SEEK_END)
+                needs_separator = handle.read(1) not in (b"\r", b"\n")
         self._csv_file = open(
             self._csv_path, "a" if append else "w", newline="", encoding="utf-8"
         )
+        if needs_separator:
+            self._csv_file.write("\r\n")
         self._csv_writer = csv.DictWriter(self._csv_file, fieldnames=CSV_FIELDS)
         if not append:
             self._csv_writer.writeheader()
@@ -101,8 +107,6 @@ class EmlWriter:
             if msg_id and msg_id in self._seen_ids:
                 log.debug("Skipping duplicate Message-ID %s (uuid=%s)", msg_id, uuid)
                 return False
-            if msg_id:
-                self._seen_ids.add(msg_id)
         else:
             for line in mime_bytes.split(b"\r\n")[:50]:
                 if line.lower().startswith(b"message-id:"):
@@ -111,8 +115,6 @@ class EmlWriter:
                     if msg_id and msg_id in self._seen_ids:
                         log.debug("Skipping duplicate Message-ID %s (uuid=%s)", msg_id, uuid)
                         return False
-                    if msg_id:
-                        self._seen_ids.add(msg_id)
                     break
 
         # Add to Maildir
@@ -129,6 +131,7 @@ class EmlWriter:
             cur_path.write_bytes(mime_bytes)
         except Exception as exc:
             log.error("Failed to add message %s to Maildir: %s", uuid, exc)
+            raise
 
         # Write CSV row
         if msg is not None:
@@ -158,6 +161,8 @@ class EmlWriter:
                 "date": headers.get("date", ""),
                 "source_file": source,
             })
+        if msg_id:
+            self._seen_ids.add(msg_id)
         return True
 
     def write_attachment(self, uuid: str, filename: str, data: bytes) -> str:

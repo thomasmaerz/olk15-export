@@ -251,6 +251,7 @@ Message-ID deduplication across runs. Checkpoint parsing supports long, folded
 headers by temporarily raising the CSV field-size limit. An unreadable or malformed
 checkpoint stops extraction before appending output rather than resuming from a
 partial UUID list.
+Failed message-file writes are not checkpointed, so they can be retried on resume.
 
 | Column | Description |
 |--------|-------------|
