@@ -7,7 +7,7 @@ import argparse, logging, pathlib, sys, sqlite3, urllib.parse
 from parsers.message import parse_message
 from parsers.source import parse_source
 from parsers.attachment import parse_attachment
-from writer import EmlWriter
+from writer import EmlWriter, load_checkpoint
 from flatten_attachments import run as flatten_attachments
 
 log = logging.getLogger("extract_outlook")
@@ -87,29 +87,19 @@ def load_metadata(profile: pathlib.Path) -> dict[str, dict]:
 
 def load_processed_uuids(csv_path: pathlib.Path) -> set[str]:
     """Load already-processed UUIDs from summary.csv to support resumption."""
-    processed = set()
-    if csv_path.exists():
-        try:
-            with open(csv_path, "r", encoding="utf-8") as f:
-                next(f)  # skip header
-                for line in f:
-                    parts = line.strip().split(",")
-                    if parts:
-                        processed.add(parts[0])
-            log.info("Resuming: found %d already-processed messages", len(processed))
-        except Exception as e:
-            log.warning("Could not load resume checkpoint: %s", e)
+    processed, _ = load_checkpoint(csv_path)
     return processed
 
-def run(output_dir: pathlib.Path, include_attachments: bool, profile: pathlib.Path, max_messages: int = 0, flatten: bool = False, debug_unparseable: bool = False, resume: bool = True) -> None:
+def run(output_dir: pathlib.Path, include_attachments: bool, profile: pathlib.Path, max_messages: int = 0, flatten: bool = False, debug_unparseable: bool = False, resume: bool = True, eml_extension: bool = False) -> None:
     """Run extraction with optional message limit."""
     metadata = load_metadata(profile)
-    writer = EmlWriter(output_dir, resume=resume)
     error_log_path = output_dir / "extract.log"
     
-    # Load already-processed UUIDs for resumption
-    csv_path = output_dir / "summary.csv"
-    processed_uuids = load_processed_uuids(csv_path)
+    # Load the UUID checkpoint and Message-ID deduplication state together.
+    writer = EmlWriter(output_dir, resume=resume, eml_extension=eml_extension)
+    processed_uuids = writer.processed_uuids
+    if resume:
+        log.info("Resuming: found %d already-processed messages", len(processed_uuids))
     
     success_count = len(processed_uuids)
     write_ok = True
@@ -244,6 +234,7 @@ def main():
     parser.add_argument("--attachments-to-disk", action="store_true", help="Extract attachment files to disk")
     parser.add_argument("--include-attachments", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--flatten-attachments", action="store_true", help="Flatten and deduplicate extracted attachments into attachments/flat/")
+    parser.add_argument("--eml-extension", action="store_true", help="Append .eml to exported message filenames")
     parser.add_argument("--debug-unparseable", action="store_true", help="Save first 256 bytes of unparseable attachments for analysis")
     parser.add_argument("--max-messages", "-n", type=int, default=0, help="Maximum number of messages to extract (0=unlimited)")
     parser.add_argument("--verbose", "-v", action="store_true")
@@ -271,7 +262,7 @@ def main():
         log.error("Profile directory not found: %s", profile)
         sys.exit(1)
 
-    run(output_dir, args.attachments_to_disk or args.include_attachments, profile, args.max_messages, flatten=args.flatten_attachments, debug_unparseable=args.debug_unparseable)
+    run(output_dir, args.attachments_to_disk or args.include_attachments, profile, args.max_messages, flatten=args.flatten_attachments, debug_unparseable=args.debug_unparseable, eml_extension=args.eml_extension)
 
 if __name__ == "__main__":
     main()
