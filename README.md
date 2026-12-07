@@ -246,6 +246,12 @@ output/
 
 ### summary.csv
 
+Exports resume automatically from `summary.csv`, preserving existing rows and
+Message-ID deduplication across runs. Checkpoint parsing supports long, folded
+headers by temporarily raising the CSV field-size limit. An unreadable or malformed
+checkpoint stops extraction before appending output rather than resuming from a
+partial UUID list.
+
 | Column | Description |
 |--------|-------------|
 | `uuid` | Outlook file UUID (stem of `.olk15*` filename) |

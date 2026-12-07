@@ -7,6 +7,37 @@ log = logging.getLogger(__name__)
 CSV_FIELDS = ["uuid", "source", "message_id", "from", "to", "subject", "date", "source_file"]
 
 
+def load_checkpoint(csv_path: pathlib.Path) -> tuple[set[str], set[str]]:
+    """Read all UUIDs and normalized Message-IDs, or fail without partial state."""
+    processed: set[str] = set()
+    seen_ids: set[str] = set()
+    if not csv_path.exists():
+        return processed, seen_ids
+
+    previous_limit = csv.field_size_limit()
+    try:
+        # Full, folded headers can exceed CSV's default 128 KiB field limit.
+        csv.field_size_limit(max(previous_limit, 2**31 - 1))
+        with csv_path.open("r", newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle, strict=True)
+            if reader.fieldnames is None:  # Empty checkpoint.
+                return processed, seen_ids
+            if reader.fieldnames != CSV_FIELDS:
+                raise ValueError("unexpected summary.csv header")
+            for row in reader:
+                if None in row or any(value is None for value in row.values()) or not row["uuid"]:
+                    raise ValueError(f"incomplete summary.csv row at line {reader.line_num}")
+                processed.add(row["uuid"])
+                message_id = row["message_id"].strip().strip("<>")
+                if message_id:
+                    seen_ids.add(message_id)
+    except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+        raise ValueError(f"Could not load resume checkpoint {csv_path}: {exc}") from exc
+    finally:
+        csv.field_size_limit(previous_limit)
+    return processed, seen_ids
+
+
 def _sanitize_filename(filename: str, existing: set[str] | None = None) -> str:
     """Make a filename safe for filesystem use."""
     filename = unicodedata.normalize("NFC", filename)
@@ -46,6 +77,9 @@ class EmlWriter:
         
         self._csv_path = self.out / "summary.csv"
         append = resume and self._csv_path.exists() and self._csv_path.stat().st_size > 0
+        self.processed_uuids: set[str] = set()
+        if append:
+            self.processed_uuids, self._seen_ids = load_checkpoint(self._csv_path)
         self._csv_file = open(
             self._csv_path, "a" if append else "w", newline="", encoding="utf-8"
         )
